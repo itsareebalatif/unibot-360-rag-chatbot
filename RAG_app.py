@@ -9,11 +9,12 @@ warnings.filterwarnings("ignore", category=FutureWarning)
 import os, glob
 from pathlib import Path
 
-# Import openai and google_genai as main LLM services
-from langchain_openai import OpenAIEmbeddings, ChatOpenAI
-from langchain_google_genai import ChatGoogleGenerativeAI
-from langchain_google_genai import GoogleGenerativeAIEmbeddings
-
+# Import OpenAI and Google GenAI chat models and embeddings
+from langchain_openai import ChatOpenAI, OpenAIEmbeddings
+from langchain_google_genai import (
+    ChatGoogleGenerativeAI,
+    GoogleGenerativeAIEmbeddings,
+)
 # langchain prompts, memory, chains...
 from langchain.prompts import PromptTemplate, ChatPromptTemplate
 from langchain.chains import ConversationalRetrievalChain
@@ -101,13 +102,29 @@ LOCAL_VECTOR_STORE_DIR = (
 ####################################################################
 st.set_page_config(page_title="Chat With Your Data")
 
+# Initialize some session_state defaults to avoid missing-attribute errors
+if "chain" not in st.session_state:
+    st.session_state.chain = None
+if "memory" not in st.session_state:
+    st.session_state.memory = None
+if "vector_store" not in st.session_state:
+    st.session_state.vector_store = None
+if "retriever" not in st.session_state:
+    st.session_state.retriever = None
+if "error_message" not in st.session_state:
+    st.session_state.error_message = ""
+
 st.title("🤖 RAG chatbot")
 
-# API keys
-st.session_state.openai_api_key = ""
-st.session_state.google_api_key = ""
-st.session_state.cohere_api_key = ""
-st.session_state.hf_api_key = ""
+# API keys – you should override these via the UI rather than hardcoding
+if "openai_api_key" not in st.session_state:
+    st.session_state.openai_api_key = ""
+if "google_api_key" not in st.session_state:
+    st.session_state.google_api_key = ""
+if "cohere_api_key" not in st.session_state:
+    st.session_state.cohere_api_key = ""
+if "hf_api_key" not in st.session_state:
+    st.session_state.hf_api_key = ""
 
 
 def expander_model_parameters(
@@ -269,68 +286,74 @@ def sidebar_and_documentChooser():
             pass
 
     with tab_open_vectorstore:
-        # Open a saved Vectorstore
-        # https://github.com/streamlit/streamlit/issues/1019
-        st.write("Please select a Vectorstore:")
-        import tkinter as tk
-        from tkinter import filedialog
+        # Open a saved Vectorstore without using tkinter (avoids macOS Tk crashes)
+        st.write("Please select a Vectorstore from the list below:")
 
-        clicked = st.button("Vectorstore chooser")
-        root = tk.Tk()
-        root.withdraw()
-        root.wm_attributes("-topmost", 1)  # Make dialog appear on top of other windows
+        # List available vectorstore directories under LOCAL_VECTOR_STORE_DIR
+        available_vectorstores = []
+        try:
+            if LOCAL_VECTOR_STORE_DIR.exists():
+                for item in LOCAL_VECTOR_STORE_DIR.iterdir():
+                    if item.is_dir():
+                        available_vectorstores.append(item.name)
+        except Exception:
+            available_vectorstores = []
 
-        st.session_state.selected_vectorstore_name = ""
+        if not available_vectorstores:
+            st.info(
+                "No saved vectorstores found in the `data/vector_stores` directory. "
+                "Create one first from the **Create a new Vectorstore** tab."
+            )
+        else:
+            selected_name = st.selectbox(
+                "Saved vectorstores", available_vectorstores, index=0
+            )
 
-        if clicked:
-            # Check inputs
-            error_messages = []
-            if (
-                not st.session_state.openai_api_key
-                and not st.session_state.google_api_key
-                and not st.session_state.hf_api_key
-            ):
-                error_messages.append(
-                    f"insert your {st.session_state.LLM_provider} API key"
-                )
+            if st.button("Load selected Vectorstore"):
+                # Check inputs
+                error_messages = []
+                if (
+                    not st.session_state.openai_api_key
+                    and not st.session_state.google_api_key
+                    and not st.session_state.hf_api_key
+                ):
+                    error_messages.append(
+                        f"insert your {st.session_state.LLM_provider} API key"
+                    )
 
-            if (
-                st.session_state.retriever_type == list_retriever_types[0]
-                and not st.session_state.cohere_api_key
-            ):
-                error_messages.append(f"insert your Cohere API key")
+                if (
+                    st.session_state.retriever_type == list_retriever_types[0]
+                    and not st.session_state.cohere_api_key
+                ):
+                    error_messages.append("insert your Cohere API key")
 
-            if len(error_messages) == 1:
-                st.session_state.error_message = "Please " + error_messages[0] + "."
-                st.warning(st.session_state.error_message)
-            elif len(error_messages) > 1:
-                st.session_state.error_message = (
-                    "Please "
-                    + ", ".join(error_messages[:-1])
-                    + ", and "
-                    + error_messages[-1]
-                    + "."
-                )
-                st.warning(st.session_state.error_message)
-
-            # if API keys are inserted, start loading Chroma index, then create retriever and ConversationalRetrievalChain
-            else:
-                selected_vectorstore_path = filedialog.askdirectory(master=root)
-
-                if selected_vectorstore_path == "":
-                    st.info("Please select a valid path.")
-
+                if len(error_messages) == 1:
+                    st.session_state.error_message = (
+                        "Please " + error_messages[0] + "."
+                    )
+                    st.warning(st.session_state.error_message)
+                elif len(error_messages) > 1:
+                    st.session_state.error_message = (
+                        "Please "
+                        + ", ".join(error_messages[:-1])
+                        + ", and "
+                        + error_messages[-1]
+                        + "."
+                    )
+                    st.warning(st.session_state.error_message)
                 else:
+                    selected_vectorstore_path = (
+                        LOCAL_VECTOR_STORE_DIR / selected_name
+                    )
+
                     with st.spinner("Loading vectorstore..."):
-                        st.session_state.selected_vectorstore_name = (
-                            selected_vectorstore_path.split("/")[-1]
-                        )
+                        st.session_state.selected_vectorstore_name = selected_name
                         try:
-                            # 1. load Chroma vectorestore
+                            # 1. load Chroma vectorstore
                             embeddings = select_embeddings_model()
                             st.session_state.vector_store = Chroma(
                                 embedding_function=embeddings,
-                                persist_directory=selected_vectorstore_path,
+                                persist_directory=selected_vectorstore_path.as_posix(),
                             )
 
                             # 2. create retriever
@@ -362,7 +385,6 @@ def sidebar_and_documentChooser():
                             st.info(
                                 f"**{st.session_state.selected_vectorstore_name}** is loaded successfully."
                             )
-
                         except Exception as e:
                             st.error(e)
 
@@ -645,8 +667,8 @@ def chain_RAG_blocks():
 
                 # 2. Upload selected documents to temp directory
                 if st.session_state.uploaded_file_list is not None:
+                    error_message = ""
                     for uploaded_file in st.session_state.uploaded_file_list:
-                        error_message = ""
                         try:
                             temp_file_path = os.path.join(
                                 TMP_DIR.as_posix(), uploaded_file.name
@@ -654,9 +676,10 @@ def chain_RAG_blocks():
                             with open(temp_file_path, "wb") as temp_file:
                                 temp_file.write(uploaded_file.read())
                         except Exception as e:
-                            error_message += e
-                    if error_message != "":
-                        st.warning(f"Errors: {error_message}")
+                            # Safely append exception text
+                            error_message += f"{str(e)}\n"
+                    if error_message.strip() != "":
+                        st.warning(f"Errors while saving uploaded files:\n{error_message}")
 
                     # 3. Load documents with Langchain loaders
                     documents = langchain_document_loader()
@@ -895,6 +918,13 @@ def clear_chat_history():
 def get_response_from_LLM(prompt):
     """invoke the LLM, get response, and display results (answer and source documents)."""
     try:
+        # Ensure the RAG chain is initialized
+        if "chain" not in st.session_state or st.session_state.chain is None:
+            st.info(
+                "Please **create or load a vectorstore** first in the sidebar "
+                "before asking questions."
+            )
+            return
         # 1. Invoke LLM
         response = st.session_state.chain.invoke({"question": prompt})
         answer = response["answer"]
